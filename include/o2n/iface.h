@@ -15,7 +15,8 @@
  *   unclassified  in neither table: sent, and logged once.
  *   runtime       a Switch 1 command the runtime answers itself with a local
  *                 object, when it can (fsp-srv OpenDataStorageByCurrentProcess:
- *                 the game's RomFS from the SD card). Otherwise sent.
+ *                 the game's RomFS from the SD card; OpenDataStorageByDataId:
+ *                 a DLC's). Otherwise sent.
  *
  * Objects of a "local" interface exist only in the runtime; every command on
  * them is answered by the runtime.
@@ -49,6 +50,7 @@ typedef enum {
     O2N_IF_AM_LA_ACCESSOR,    /* ILibraryAppletAccessor */
     O2N_IF_AM_STORAGE,        /* am IStorage: library applet arguments and results */
     O2N_IF_AM_STORAGE_ACCESSOR, /* am IStorageAccessor */
+    O2N_IF_AOC,               /* aoc:u root: IAddOnContentManager */
     O2N_IF_COUNT
 } O2nIface;
 

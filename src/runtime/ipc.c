@@ -214,7 +214,9 @@ typedef struct {
        "ldr:ro" session (and clones). The runtime answers their CMIF
        commands (the aud:u bridge and ldr:ro, below). SESS_PL: its "pl:u"
        session (and clones), whose Switch 2 commands are answered here.
-       SESS_FS: its "fsp-srv" session, whose clones it shares (fs_clone). */
+       SESS_FS: its "fsp-srv" session, whose clones it shares (fs_clone).
+       SESS_AOC: its "aoc:u" session (and clones), answered here when the
+       game has DLC on the card (aoc_command). */
     uint8_t kind;
     /* SESS_FS: game references to this session beyond the first, one per
        clone the runtime answered with the same handle. Closing one of them
@@ -222,7 +224,7 @@ typedef struct {
     uint16_t aliases;
 } Sess;
 
-enum { SESS_PLAIN = 0, SESS_AUD, SESS_RO, SESS_PL, SESS_FS };
+enum { SESS_PLAIN = 0, SESS_AUD, SESS_RO, SESS_PL, SESS_FS, SESS_AOC };
 
 /* Domain objects whose interface is known: roots of known services, the
    objects known getters returned, and the runtime's local objects. Keyed by
@@ -232,6 +234,7 @@ typedef struct {
     uint32_t domain; /* 0 = free */
     uint32_t id;
     uint8_t iface;
+    uint16_t aoc; /* a local IStorage: 0 the game's RomFS, k + 1 DLC k's */
 } Obj;
 
 /* (interface, command) pairs whose local answer or classification was logged */
@@ -267,6 +270,27 @@ static uint32_t g_rom_reads_logged;
 void o2n_ipc_set_rom_storage(const O2nIpcRomStorage *rs)
 {
     __atomic_store_n(&g_rom, rs, __ATOMIC_RELEASE);
+}
+
+static const O2nIpcAoc *g_aoc;
+static uint32_t g_naoc;
+
+void o2n_ipc_set_aoc(const O2nIpcAoc *list, uint32_t n)
+{
+    g_aoc = list;
+    __atomic_store_n(&g_naoc, list ? n : 0, __ATOMIC_RELEASE);
+}
+
+/* The DLC's place in the list, or -1. */
+static int aoc_find(uint64_t id)
+{
+    uint32_t n = __atomic_load_n(&g_naoc, __ATOMIC_ACQUIRE);
+    for (uint32_t k = 0; k < n; k++) {
+        if (g_aoc[k].id == id) {
+            return (int)k;
+        }
+    }
+    return -1;
 }
 
 static char g_lang[8];
@@ -508,6 +532,7 @@ static void obj_set(uint32_t handle, uint32_t id, O2nIface iface)
         o->domain = d;
         o->id = id;
         o->iface = (uint8_t)iface;
+        o->aoc = 0;
     }
     o2n_spin_unlock(&g_lock);
     if (d && !o) {
@@ -523,6 +548,26 @@ static O2nIface obj_iface(uint32_t handle, uint32_t id)
     O2nIface k = o ? (O2nIface)o->iface : O2N_IF_NONE;
     o2n_spin_unlock(&g_lock);
     return k;
+}
+
+/* Which RomFS a local IStorage reads (Obj.aoc). */
+static void obj_set_aoc(uint32_t handle, uint32_t id, uint16_t aoc)
+{
+    o2n_spin_lock(&g_lock);
+    Obj *o = obj_find_locked(domain_of_locked(handle), id);
+    if (o) {
+        o->aoc = aoc;
+    }
+    o2n_spin_unlock(&g_lock);
+}
+
+static uint16_t obj_aoc(uint32_t handle, uint32_t id)
+{
+    o2n_spin_lock(&g_lock);
+    const Obj *o = obj_find_locked(domain_of_locked(handle), id);
+    uint16_t aoc = o ? o->aoc : 0;
+    o2n_spin_unlock(&g_lock);
+    return aoc;
 }
 
 static void obj_del(uint32_t handle, uint32_t id)
@@ -2205,13 +2250,89 @@ static bool ro_command(O2nIpcCall *c, void *msg, size_t cap)
     return true;
 }
 
-/* IStorage of the RomFS. Reads go to the image's read function, which may
+/* --- aoc:u: the game's DLC on the SD card (o2n_ipc_set_aoc) ---------------
+   Every request carries the process ID (the kernel's special header) and a
+   placeholder for it after the arguments below:
+     2  CountAddOnContent() -> u32
+     3  ListAddOnContent(u32 first, u32 count) -> B buffer: u32 indexes; u32
+        how many
+     5  GetAddOnContentBaseId() -> u64; an index is added to it for the ID
+     7  PrepareAddOnContent(u32 index)
+   11 and 12 (the game mounted or unmounted one), 50 (CheckAddOnContentMount-
+   Status) and 200 (SetRequiredAddOnContents...) only tell the system about
+   content it does not have: answered with success. The others (the list
+   changed event, the shop) go to the service. Argument order as the HLE
+   emulators document it. */
+static bool aoc_command(O2nIpcCall *c, void *msg, size_t cap)
+{
+    uint32_t n = __atomic_load_n(&g_naoc, __ATOMIC_ACQUIRE);
+    uint32_t cmd = c->req.cmd, result = 0, out_size = 0;
+    uint8_t out[8];
+    O2nIpcMsg m;
+    if (!n || o2n_ipc_parse(msg, cap, O2N_IPC_REQUEST, &m) != 0 || !m.cmif) {
+        return false;
+    }
+    o2n_memset(out, 0, sizeof(out));
+    if (cmd == 2) {
+        o2n_wr32(out, n);
+        out_size = 4;
+    } else if (cmd == 3) {
+        uint64_t addr = 0, size = 0;
+        if (m.payload_size < 8 || !ab_desc(msg, cap, 1, 0, &addr, &size)) {
+            O2N_ERR("ipc %s command 3 (ListAddOnContent): no arguments or buffer; sending it",
+                    c->name);
+            return false;
+        }
+        uint32_t first = o2n_rd32(m.payload), want = o2n_rd32(m.payload + 4);
+        uint32_t k = first < n ? n - first : 0;
+        k = k < want ? k : want;
+        k = k < size / 4 ? k : (uint32_t)(size / 4);
+        if (k && g_commit) {
+            g_commit(addr, (uint64_t)k * 4);
+        }
+        if (k && !(g_writable && g_writable(addr, (uint64_t)k * 4))) {
+            O2N_ERR("ipc %s command 3 (ListAddOnContent): its buffer 0x%lx is not writable",
+                    c->name, (unsigned long)addr);
+            k = 0;
+        }
+        for (uint32_t i = 0; i < k; i++) {
+            o2n_wr32((uint8_t *)(uintptr_t)(addr + 4 * (uint64_t)i),
+                     O2N_IPC_AOC_INDEX(g_aoc[first + i].id));
+        }
+        o2n_wr32(out, k);
+        out_size = 4;
+    } else if (cmd == 5) {
+        o2n_wr64(out, O2N_IPC_AOC_BASE(g_aoc[0].id));
+        out_size = 8;
+    } else if (cmd == 7) {
+        if (m.payload_size < 4 ||
+            aoc_find(O2N_IPC_AOC_BASE(g_aoc[0].id) + o2n_rd32(m.payload)) < 0) {
+            return false; /* none of these: the service's error */
+        }
+    } else if (cmd != 11 && cmd != 12 && cmd != 50 && cmd != 200) {
+        return false;
+    }
+    if (!(c->req.domain ? write_reply(msg, cap, result, out, out_size, NULL, 0)
+                        : write_plain_reply(msg, cap, result, out, out_size, NULL, 0))) {
+        return false;
+    }
+    if (first_seen(O2N_IF_AOC, cmd, 4)) {
+        O2N_INFO("ipc %s command %u: answered by the runtime (%u DLC on the card) -> 0x%lx",
+                 c->name, cmd, n, (unsigned long)o2n_rd64(out));
+    }
+    c->local = true;
+    return true;
+}
+
+/* IStorage of a RomFS, the game's or a DLC's. Reads go to the image's read function, which may
    use the thread's message buffer: everything needed from the request is
    copied out first. */
 static bool rom_storage_command(const O2nIpcCall *c, uint32_t cmd, const O2nIpcMsg *m,
                                 uint8_t *out, uint32_t *out_size, uint32_t *result)
 {
-    const O2nIpcRomStorage *rs = __atomic_load_n(&g_rom, __ATOMIC_ACQUIRE);
+    uint16_t aoc = obj_aoc(c->handle, c->req.object_id);
+    const O2nIpcRomStorage *rs =
+        aoc ? &g_aoc[aoc - 1].storage : __atomic_load_n(&g_rom, __ATOMIC_ACQUIRE);
     if (!rs) {
         return false;
     }
@@ -2240,7 +2361,7 @@ static bool rom_storage_command(const O2nIpcCall *c, uint32_t cmd, const O2nIpcM
     } else if (off > rs->size || size > rs->size - off) {
         *result = O2N_FS_RC_OUT_OF_RANGE;
     } else {
-        *result = size ? rs->read(off, addr, size) : 0;
+        *result = size ? rs->read(rs->image, off, addr, size) : 0;
     }
     if (__atomic_fetch_add(&g_rom_reads_logged, 1, __ATOMIC_RELAXED) < 16 || *result) {
         O2N_INFO("ipc %s.%u IStorage (RomFS) Read(0x%lx, 0x%lx) into 0x%lx (buffer 0x%lx, "
@@ -2445,6 +2566,12 @@ bool o2n_ipc_local(O2nIpcCall *c, void *msg, size_t cap, uint32_t *close_out, ui
     if (kind == SESS_PL && !c->req.control && !c->req.domain && c->req.cmd >= 2000) {
         return pl_command(c, msg, cap);
     }
+    /* On a domain only its root object is the manager. */
+    if (kind == SESS_AOC && !c->req.control &&
+        (!c->req.domain || (c->req.domain_cmd == 1 && c->iface == O2N_IF_AOC)) &&
+        aoc_command(c, msg, cap)) {
+        return true;
+    }
     if (kind == SESS_AUD) {
         if (c->req.control) {
             if (c->req.cmd == 0 && first_seen(O2N_IF_NONE, 0, 6)) {
@@ -2469,6 +2596,7 @@ bool o2n_ipc_local(O2nIpcCall *c, void *msg, size_t cap, uint32_t *close_out, ui
     uint32_t cmd = c->sent_as >= 0 ? (uint32_t)c->sent_as : c->req.cmd;
     uint32_t result = O2N_IPC_RC_UNKNOWN_COMMAND;
     uint32_t out_obj = 0;
+    uint16_t out_aoc = 0;
     uint8_t out_data[16];
     uint32_t out_size = 0;
 
@@ -2512,6 +2640,16 @@ bool o2n_ipc_local(O2nIpcCall *c, void *msg, size_t cap, uint32_t *close_out, ui
                 O2nIface child = o2n_iface_child(iface, cmd);
                 bool ready = child == O2N_IF_FS_ROM_STORAGE &&
                              __atomic_load_n(&g_rom, __ATOMIC_ACQUIRE) != NULL;
+                if (iface == O2N_IF_FS_PROXY && cmd == 202) {
+                    /* OpenDataStorageByDataId(u8 storage, u64 data ID). */
+                    O2nIpcMsg m;
+                    int k = o2n_ipc_parse(msg, cap, O2N_IPC_REQUEST, &m) == 0 && m.cmif &&
+                                    m.payload_size >= 16
+                                ? aoc_find(o2n_rd64(m.payload + 8))
+                                : -1;
+                    ready = k >= 0;
+                    out_aoc = (uint16_t)(k + 1);
+                }
                 if (!ready) {
                     if (first_seen(iface, cmd, 5)) {
                         O2N_INFO("ipc %s.%u %s command %u: the runtime has nothing to serve "
@@ -2555,6 +2693,7 @@ reply:
     }
     if (out_obj) {
         obj_set(c->handle, out_obj, o2n_iface_child(c->iface, cmd));
+        obj_set_aoc(c->handle, out_obj, out_aoc);
     }
     /* A real send moves these handles to the service; here they are closed. */
     for (uint32_t k = c->req.num_copy; k < c->req.num_copy + c->req.num_move &&
@@ -2669,6 +2808,8 @@ void o2n_ipc_end(O2nIpcCall *c, uint32_t kernel_rc, void *msg, size_t cap, int t
                 sess_set_kind(h, SESS_PL);
             } else if (o2n_strcmp(c->sm_name, "fsp-srv") == 0) {
                 sess_set_kind(h, SESS_FS);
+            } else if (o2n_strcmp(c->sm_name, "aoc:u") == 0) {
+                sess_set_kind(h, SESS_AOC);
             }
         } else if (!resp.domain) {
             char sub[O2N_IPC_NAME_MAX];

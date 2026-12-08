@@ -8,7 +8,9 @@ from, the layout the rest of Ounce2NX takes:
 
 One package is written: the newest update (else the base game), or the one
 --version names. An update without a RomFS of its own gets the base game's,
-which it runs with. DLC is not written: Ounce2NX runs no DLC.
+which it runs with. The container's DLC is written too:
+
+  OUT/aoc/<title ID>/romfs/              a DLC
 
 Every file is checked against the size and SHA-256 the container records
 before it takes its name (it is written as NAME.o2n-part first). A run that
@@ -30,7 +32,7 @@ metadata does not carry.
 
   o2n_nup.py info FILE [--json]
   o2n_nup.py extract FILE OUT [--version N] [--title-id HEX]
-                     [--only exefs|romfs] [--json]
+                     [--only exefs|romfs|aoc] [--json]
 
 Exits 0 when done, 1 on an error (its last line 'o2n_nup: error: CODE:
 TEXT'), 2 on wrong usage. While extracting it prints 'o2n_nup: progress
@@ -525,10 +527,53 @@ def free_room(path):
     return shutil.disk_usage(p).free
 
 
+def addons(nup):
+    """[(folder under OUT, package)] of the DLC that hold data. Several
+    packages of one title ID go into numbered folders."""
+    by_id = {}
+    for k in nup.packages:
+        if k.kind == ADDON and k.romfs != NO_DIR and any(True for _ in nup.walk(k.romfs)):
+            by_id.setdefault(k.title_id, []).append(k)
+    out = []
+    for tid, ks in sorted(by_id.items()):
+        top = os.path.join("aoc", "%016x" % tid)
+        out += [(top, ks[0])] if len(ks) == 1 else \
+            [(os.path.join(top, str(n)), k) for n, k in enumerate(ks)]
+    return out
+
+
 def extract(nup, out, version=None, title_id=None, only=None):
-    k, base = pick(nup, version, title_id)
-    files, dirs = plan(nup, k, base, only)
-    rel = target_of(k)
+    """The game's package and the DLC; the result is the game's, or with
+    only "aoc" the DLC folder's."""
+    r = {"folder": os.path.join(out, "aoc"), "exefs": "", "kind": "addon", "version": 0,
+         "files": 0, "written": 0, "bytes": 0}
+    if only != "aoc":
+        k, base = pick(nup, version, title_id)
+        files, dirs = plan(nup, k, base, only)
+        folder, n = write(nup, out, target_of(k), what(k), files, dirs)
+        r.update(n, folder=folder, exefs=os.path.join(folder, "exefs"), kind=KINDS[k.kind],
+                 version=k.version)
+    r["aoc"] = []
+    for rel, k in addons(nup) if only in (None, "aoc") else []:
+        files = [((b"romfs",) + p, i) for p, i in nup.walk(k.romfs)]
+        dirs = [(b"romfs",)] + [(b"romfs",) + p for p in nup.walk_dirs(k.romfs)]
+        try:
+            _folder, n = write(nup, out, rel, "DLC %016x" % k.title_id, files, dirs)
+        except Error as e:
+            if e.code != "exists":
+                raise
+            say("%s; kept as it is" % e.text)  # a DLC folder the user put there
+            continue
+        r["aoc"].append("%016x" % k.title_id)
+        for x in n:
+            r[x] += n[x]
+    if only == "aoc" and not r["aoc"]:
+        raise Error("no_package", "no DLC was written: this NUP holds none, or it is there already")
+    return r
+
+
+def write(nup, out, rel, label, files, dirs):
+    """Writes the files of one package to OUT/rel: (that folder, counts)."""
     folder = os.path.join(out, rel)
     ident = {"size": len(nup.mm), "toc_sha256": nup.toc_sha}
     marker = load_marker(out)
@@ -558,7 +603,7 @@ def extract(nup, out, version=None, title_id=None, only=None):
                   if marker.get("nup") == ident else [rel], "done": marker.get("done", [])
                   if marker.get("nup") == ident else []}
         save_marker(out, marker)
-    say("%s, %s: %d files, %s -> %s" % (os.path.basename(nup.path), what(k), len(files),
+    say("%s, %s: %d files, %s -> %s" % (os.path.basename(nup.path), label, len(files),
                                         gib(total), folder))
     for parts in dirs:
         d = os.path.join(folder, *(x.decode("utf-8", "surrogateescape") for x in parts))
@@ -604,8 +649,7 @@ def extract(nup, out, version=None, title_id=None, only=None):
     save_marker(out, marker)
     say("progress %d %d" % (total, total))
     say("wrote %d of %d files, %s in all" % (written, len(files), gib(total)))
-    return {"folder": folder, "exefs": os.path.join(folder, "exefs"), "kind": KINDS[k.kind],
-            "version": k.version, "files": len(files), "written": written, "bytes": total}
+    return folder, {"files": len(files), "written": written, "bytes": total}
 
 
 def info(nup):
@@ -633,7 +677,7 @@ def main(argv=None):
     a.add_argument("out")
     a.add_argument("--version", type=int, help="the update's version number; 0: the base game")
     a.add_argument("--title-id", help="the program's ID (16 hex digits)")
-    a.add_argument("--only", choices=("exefs", "romfs"))
+    a.add_argument("--only", choices=("exefs", "romfs", "aoc"))
     a.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     try:

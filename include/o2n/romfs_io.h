@@ -57,7 +57,9 @@ typedef struct {
 } O2nRomfsFileStat;
 
 /* romfs_io.c. names and stats are indexed like handles (by O2nRomfsEntry):
-   each file's path relative to the romfs folder, and its counters. */
+   each file's path relative to the romfs folder (a DLC's file: its card
+   path, from '/'), and its counters. img is the game's image; the DLC's
+   images share handles, names and stats, their entries after the game's. */
 void o2n_romfs_io_set(const O2nRomfsImage *img, const O2nRomfsHandle *handles,
                       const char *const *names, O2nRomfsFileStat *stats);
 /* Ranges of files served from an overlay pack's file object instead
@@ -81,8 +83,9 @@ uint32_t o2n_romfs_io_read_file(uint32_t entry, uint64_t off, uint64_t addr, uin
 /* One IFile::Read of size bytes at off into addr. *got is the byte count. */
 uint32_t o2n_romfs_file_read(const O2nRomfsHandle *h, uint64_t off, uint64_t addr, uint64_t size,
                              uint64_t *got);
-/* The O2nIpcRomStorage read: [off, off + size) of the image into addr. */
-uint32_t o2n_romfs_io_read(uint64_t off, uint64_t addr, uint64_t size);
+/* The O2nIpcRomStorage read: [off, off + size) of image (an O2nRomfsImage,
+   the game's or a DLC's) into addr. */
+uint32_t o2n_romfs_io_read(const void *image, uint64_t off, uint64_t addr, uint64_t size);
 /* Reads served so far and their bytes (successful reads only). Any thread. */
 void o2n_romfs_io_stats(uint64_t *reads, uint64_t *bytes);
 /* Files the game has read from so far, of how many. Any thread. */
@@ -102,9 +105,12 @@ void o2n_romfs_io_log_recent(uint64_t lo, uint64_t hi, uint32_t max, uint32_t la
 
 /* romfs_boot.c. dir is the dump's romfs folder ("sdmc:/..."), or empty.
    hide: nhide paths relative to it (files or directories) left out of the
-   image, each logged (game.ini romfs_hide). Returns whether the RomFS is
-   served; logs why not. */
-bool o2n_romfs_start(const char *dir, const char *const *hide, uint32_t nhide);
+   image, each logged (game.ini romfs_hide). aoc: the game's DLC folder on
+   the card ("sdmc:/...", it need not be there), holding <16 hex digits: the
+   DLC's title ID>/romfs; a DLC that cannot be read is left out. program_id:
+   the game's. Returns whether the RomFS is served; logs why not. */
+bool o2n_romfs_start(const char *dir, const char *const *hide, uint32_t nhide, const char *aoc,
+                     uint64_t program_id);
 /* After o2n_romfs_start: serves the overlay pack at path (o2n/romfs.h) if
    it is there; each range is checked against the file's size and original
    bytes and left out with a log line when they differ. */

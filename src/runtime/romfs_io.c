@@ -362,6 +362,9 @@ static void raw_close(uint32_t object)
 static bool lazy_path(uint32_t entry, char *buf)
 {
     const char *parts[3] = {g_root, "/", g_names ? g_names[entry] : NULL};
+    if (parts[2] && parts[2][0] == '/') { /* a DLC's file: the whole path */
+        parts[0] = parts[1] = "";
+    }
     o2n_memset(buf, 0, FS_PATH_BUF);
     size_t n = 0;
     for (int i = 0; i < 3; i++) {
@@ -561,16 +564,18 @@ uint32_t o2n_romfs_io_read_file(uint32_t entry, uint64_t off, uint64_t addr, uin
     return g_handles ? own_read(entry, off, addr, size) : O2N_FS_RC_OUT_OF_RANGE;
 }
 
-uint32_t o2n_romfs_io_read(uint64_t off, uint64_t addr, uint64_t size)
+uint32_t o2n_romfs_io_read(const void *image, uint64_t off, uint64_t addr, uint64_t size)
 {
-    const O2nRomfsImage *img = __atomic_load_n(&g_img, __ATOMIC_ACQUIRE);
+    const O2nRomfsImage *img = (const O2nRomfsImage *)image;
     if (!img) {
         return O2N_FS_RC_OUT_OF_RANGE;
     }
     const uint64_t asked = size, start = off;
     const uint64_t t0 = armGetSystemTick();
     int64_t last_entry = -1;
-    note_recent(off, addr, size);
+    if (img == __atomic_load_n(&g_img, __ATOMIC_ACQUIRE)) {
+        note_recent(off, addr, size); /* its log names the game's files only */
+    }
     while (size) {
         O2nRomfsSpan s;
         if (!o2n_romfs_span(img, off, size, &s)) {

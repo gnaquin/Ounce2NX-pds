@@ -1,6 +1,9 @@
 """Finds every NVN2 shader in a Switch 2 dump: the first step of a shader pack.
 
-usage: o2n_shextract.py [-j N] [--nro <file>]... <exefs dir> <romfs dir> <out dir>
+usage: o2n_shextract.py [-j N] [--nro <file>]... [--aoc <dir>]...
+                        <exefs dir> <romfs dir> <out dir>
+
+--aoc names a DLC's romfs folder, read like the game's own.
 
 Every <build ID>.nro in the modules folder next to <exefs dir> (where
 scripts/sdftp.py pull-modules puts the modules the runtime saved on the
@@ -666,10 +669,12 @@ def saved_modules(beside, given):
 def main():
     args = sys.argv[1:]
     jobs_n = os.cpu_count() or 4
-    nros = []
-    while len(args) >= 2 and args[0] in ("-j", "--nro"):
+    nros, aocs = [], []
+    while len(args) >= 2 and args[0] in ("-j", "--nro", "--aoc"):
         if args[0] == "-j":
             jobs_n = int(args[1])
+        elif args[0] == "--aoc":
+            aocs.append(args[1])
         else:
             nros.append(args[1])
         args = args[2:]
@@ -682,6 +687,12 @@ def main():
     nros += saved_modules(exefs, nros)
     files = sorted((os.path.join(dp, f), "/" + os.path.relpath(os.path.join(dp, f), romfs))
                    for dp, _, fs in os.walk(romfs) for f in fs)
+    for n, d in enumerate(aocs):
+        if not os.path.isdir(d):
+            sys.exit("o2n_shextract: no DLC folder %s" % d)
+        files += sorted((os.path.join(dp, f),
+                         "aoc%d:/%s" % (n, os.path.relpath(os.path.join(dp, f), d)))
+                        for dp, _, fs in os.walk(d) for f in fs)
     # The indexes of LINKDATA archives are read with their archive.
     indexes = {linkdata_index(p) for p, _ in files} - {None}
     jobs = [(main_nso, "main", None, 0)]

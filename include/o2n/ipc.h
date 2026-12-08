@@ -154,16 +154,34 @@ bool o2n_ipc_fs_enter(void);
 void o2n_ipc_fs_leave(uint32_t waited_us);
 void o2n_ipc_fs_stats(uint64_t *sent, uint64_t *waited, uint32_t *longest_us);
 
-/* The RomFS image the runtime serves for fsp-srv command 200 (romfs_io.c).
-   read copies size bytes at offset (both within size) to addr, a buffer of
-   the game, and returns 0 or a result. Runs on game threads. */
+/* A RomFS image the runtime serves: the game's for fsp-srv command 200, a
+   DLC's for 202 (romfs_io.c). read copies size bytes at offset (both within
+   size) of image to addr, a buffer of the game, and returns 0 or a result.
+   Runs on game threads. */
 typedef struct {
     uint64_t size;
-    uint32_t (*read)(uint64_t offset, uint64_t addr, uint64_t size);
+    const void *image;
+    uint32_t (*read)(const void *image, uint64_t offset, uint64_t addr, uint64_t size);
 } O2nIpcRomStorage;
 
 /* Before game entry. NULL (the default): command 200 goes to the service. */
 void o2n_ipc_set_rom_storage(const O2nIpcRomStorage *rs);
+
+/* The game's DLC (add-on content) on the SD card. The installed title has an
+   ID of its own, so the console knows no DLC for it: the runtime answers the
+   game's aoc:u commands from this list and opens the data (fsp-srv 202). The
+   index the game knows a DLC by is its ID's low 12 bits; the rest is the
+   same for all of them. */
+#define O2N_IPC_AOC_MAX 128u
+#define O2N_IPC_AOC_INDEX(id) ((uint32_t)((id) & 0xFFFu))
+#define O2N_IPC_AOC_BASE(id) ((uint64_t)(id) & ~0xFFFull)
+typedef struct {
+    uint64_t id;
+    O2nIpcRomStorage storage;
+} O2nIpcAoc;
+/* Before game entry: n DLC sorted by ID, kept by the caller. 0 (the
+   default): aoc:u and 202 go to the services. */
+void o2n_ipc_set_aoc(const O2nIpcAoc *list, uint32_t n);
 
 /* ldr:ro, answered by the runtime (src/runtime/ro.c). The game's session is
    a real one (sm GetServiceHandle("ldr:ro")), so its lifetime is the

@@ -130,6 +130,102 @@ def dump_version(exefs):
     return None
 
 
+# DLC: <dump>/aoc (or dlc, as the nup tool names it), next to base/ and
+# updates/. Each DLC is a folder there named by its title ID (16 hex digits,
+# text around them does not matter) or by its index (1, 2, ...), holding its
+# romfs; or numbered folders that do (<title ID>/<n>/romfs), of which the
+# highest is taken. On the card: games/<folder>/aoc/<title ID>/romfs.
+AOC_NAMES = ("aoc", "dlc")
+AOC_ID_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{16}(?![0-9a-fA-F])")
+AOC_MAX = 128  # O2N_IPC_AOC_MAX
+
+
+def aoc_base(exefs):
+    """The DLC ID base of the game whose main.npdm is in exefs (its
+    application ID + 0x1000), or None."""
+    try:
+        with open(os.path.join(exefs, "main.npdm"), "rb") as f:
+            d = f.read()
+        at = struct.unpack_from("<I", d, 0x70)[0]
+        if d[:4] != b"META" or d[at:at + 4] != b"ACI0":
+            return None
+        return (struct.unpack_from("<Q", d, at + 0x10)[0] & ~0x1FFF) + 0x1000
+    except (OSError, struct.error):
+        return None
+
+
+def aoc_romfs(folder):
+    """The romfs of a DLC's folder, or None."""
+    if os.path.isdir(os.path.join(folder, "romfs")):
+        return os.path.join(folder, "romfs")
+    subs = [n for n in os.listdir(folder)
+            if n.isdigit() and os.path.isdir(os.path.join(folder, n, "romfs"))]
+    return os.path.join(folder, max(subs, key=int), "romfs") if subs else None
+
+
+def aoc_list(exefs):
+    """([(title ID, romfs folder)] by ID, [what was left out and why]): the
+    DLC of the dump the exefs is in."""
+    if not exefs:
+        return [], []
+    e = os.path.abspath(os.path.expanduser(exefs)).rstrip("/\\")
+    v = dump_version(e)
+    top = os.path.dirname(e)
+    for _ in range(0 if v is None else 1 if os.path.basename(top) == "base" else 2):
+        top = os.path.dirname(top)
+    base = aoc_base(e)
+    found, notes = {}, []
+    for name in AOC_NAMES:
+        d = os.path.join(top, name)
+        if not os.path.isdir(d):
+            continue
+        for n in sorted(os.listdir(d)):
+            p = os.path.join(d, n)
+            m = AOC_ID_RE.search(n)
+            if n.startswith("."):
+                continue
+            if not os.path.isdir(p):
+                notes.append("%s is a file: a DLC must be unpacked, as %s/<title ID>/romfs" %
+                             (p, name))
+                continue
+            if m:
+                tid = int(m.group(0), 16)
+            elif n.isdigit() and 0 < int(n) < 0x1000 and base:
+                tid = base + int(n)
+            else:
+                notes.append("%s: name it by the DLC's title ID (16 hex digits)" % p)
+                continue
+            romfs = aoc_romfs(p)
+            if not tid & 0xFFF:
+                notes.append("%s: %016x is not a DLC's title ID" % (p, tid))
+            elif romfs is None or not any(f for _, _, f in os.walk(romfs)):
+                notes.append("%s has no romfs folder with files" % p)
+            elif tid in found:
+                notes.append("%s: DLC %016x is in %s already" % (p, tid, found[tid]))
+            else:
+                found[tid] = romfs
+    # One ID base for all, as the runtime takes them (src/runtime/romfs_boot.c).
+    if found and base not in {t & ~0xFFF for t in found}:
+        base = min(found) & ~0xFFF
+    for t in sorted(found):
+        if t & ~0xFFF != base:
+            notes.append("%s is another game's DLC" % found.pop(t))
+    ids = sorted(found)
+    if len(ids) > AOC_MAX:
+        notes.append("%d DLC; the runtime takes %d" % (len(ids), AOC_MAX))
+    return [(t, found[t]) for t in ids[:AOC_MAX]], notes
+
+
+def aoc_stamp(exefs):
+    """What the dump's DLC are now: [[title ID, files, bytes, newest date]]."""
+    out = []
+    for tid, romfs in aoc_list(exefs)[0]:
+        st = [os.stat(os.path.join(dp, f)) for dp, _, fs in os.walk(romfs) for f in fs]
+        out.append(["%016x" % tid, len(st), sum(s.st_size for s in st),
+                    max(s.st_mtime_ns for s in st)])
+    return out
+
+
 # A build keeps the version it started with while the choice changes
 # (O2N_PROFILE_VERSION=<folder>:<version>, set by the desktop app's engine
 # for itself and the tools it starts).

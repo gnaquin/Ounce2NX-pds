@@ -114,9 +114,11 @@ static const uint16_t gfx_cmds[] = {10, 1000, 1010, 1020, 1030, 1040, 1050};
    answers a command it does not know with an error. 200
    OpenDataStorageByCurrentProcess returns the title's RomFS, which the
    installed NSP does not carry (the console answered 2-1001, partition not
-   found, run 12); the runtime serves the dump's RomFS instead. */
-static const uint16_t fs_rt[] = {200};
-static const Child fs_child[] = {{200, O2N_IF_FS_ROM_STORAGE}};
+   found, run 12); the runtime serves the dump's RomFS instead. 202
+   OpenDataStorageByDataId opens a DLC's data: served when it is one of the
+   game's aoc folder, else sent. */
+static const uint16_t fs_rt[] = {200, 202};
+static const Child fs_child[] = {{200, O2N_IF_FS_ROM_STORAGE}, {202, O2N_IF_FS_ROM_STORAGE}};
 /* IStorage: 0 Read, 1 Write, 2 Flush, 3 SetSize, 4 GetSize, 5 OperateRange. */
 static const uint16_t storage_cmds[] = {0, 1, 2, 3, 4, 5};
 
@@ -149,6 +151,7 @@ static const Iface k_ifaces[O2N_IF_COUNT] = {
                            LIST(am_storage_child)},
     [O2N_IF_AM_STORAGE_ACCESSOR] = {"IStorageAccessor", false, LIST(am_storage_acc_s1), NOLIST,
                                     NOLIST},
+    [O2N_IF_AOC] = {"IAddOnContentManager", false, NOLIST, NOLIST, NOLIST},
 };
 
 static const Iface *get(O2nIface k)
@@ -206,6 +209,9 @@ O2nIface o2n_iface_root(const char *service)
     }
     if (o2n_strcmp(service, "fsp-srv") == 0) {
         return O2N_IF_FS_PROXY;
+    }
+    if (o2n_strcmp(service, "aoc:u") == 0) {
+        return O2N_IF_AOC;
     }
     return O2N_IF_NONE;
 }

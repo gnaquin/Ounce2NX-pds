@@ -35,6 +35,11 @@ static uint64_t *g_part_sizes;
    path of the romfs folder. */
 static O2nRomfsLazy *g_lazy;
 static char *g_root;
+/* The DLC served, sorted by ID, and their images. Their files' entries come
+   after the game's in the arrays above. */
+static O2nIpcAoc g_aoc[O2N_IPC_AOC_MAX];
+static O2nRomfsImage g_aoc_img[O2N_IPC_AOC_MAX];
+static uint32_t g_naoc;
 
 typedef struct {
     O2nRomfsEntry *e;
@@ -183,6 +188,138 @@ static bool walk(Walk *w, const char *root, const char *rel)
     return ok;
 }
 
+/* Entry path of the walk as stdio opens it: a DLC's is a card path ('/'),
+   the game's is relative to root. */
+static void stdio_path(char *out, size_t n, const char *root, const char *path)
+{
+    if (path[0] == '/') {
+        snprintf(out, n, "sdmc:%s", path);
+    } else {
+        snprintf(out, n, "%s/%s", root, path);
+    }
+}
+
+/* A DLC folder's name: 16 hex digits. */
+static bool aoc_id(const char *name, uint64_t *id)
+{
+    if (strlen(name) != 16 || strspn(name, "0123456789abcdefABCDEF") != 16) {
+        return false;
+    }
+    *id = strtoull(name, NULL, 16);
+    return O2N_IPC_AOC_INDEX(*id) != 0;
+}
+
+static int by_id(const void *a, const void *b)
+{
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* Adds the files of one DLC (root: its romfs folder) to the walk and builds
+   its image into img; on a failure the walk is as before. */
+static bool aoc_add(Walk *w, const char *root, O2nRomfsImage *img)
+{
+    const uint32_t start = w->n, parts = w->parts;
+    const char *card = root + strlen("sdmc:");
+    char err[160] = "cannot be read";
+    bool ok = walk(w, root, "");
+    if (ok && o2n_romfs_build(w->e + start, w->n - start, img, err, sizeof(err)) != 0) {
+        ok = false;
+    }
+    /* Card paths from here on: the image has its own names. */
+    for (uint32_t i = start; ok && i < w->n; i++) {
+        size_t n = strlen(card) + 1 + strlen(w->e[i].path) + 1;
+        char *p = n <= FS_MAX_PATH ? (char *)malloc(n) : NULL;
+        if (!p) {
+            snprintf(err, sizeof(err), "a path is too long, or out of memory");
+            ok = false;
+            break;
+        }
+        snprintf(p, n, "%s/%s", card, w->e[i].path);
+        free((void *)w->e[i].path);
+        w->e[i].path = p;
+    }
+    if (ok) {
+        for (uint32_t k = 0; k < img->file_count; k++) {
+            img->files[k].entry += start;
+        }
+        return true;
+    }
+    O2N_ERR("aoc: %s: %s; this DLC is left out", root,
+            w->full ? "too many files and folders" : err);
+    o2n_romfs_free(img);
+    /* The walk may have counted an entry whose path it could not copy. */
+    for (uint32_t i = start; i < w->n; i++) {
+        free((void *)w->e[i].path);
+        memset(&w->e[i], 0, sizeof(w->e[i]));
+        w->nparts[i] = 0;
+    }
+    w->n = start;
+    w->parts = parts;
+    w->full = false;
+    return false;
+}
+
+/* The DLC in the folder dir (<ID>/romfs each). All must share their ID's
+   upper bits, which the game asks for once (aoc:u 5): those that belong to
+   the game's program ID, else the first one's. */
+static void aoc_walk(Walk *w, const char *dir, uint64_t program_id)
+{
+    static uint64_t ids[O2N_IPC_AOC_MAX];
+    static char names[O2N_IPC_AOC_MAX][17];
+    uint32_t n = 0;
+    DIR *d = opendir(dir);
+    struct dirent *de;
+    while (d && (de = readdir(d)) != NULL) {
+        uint64_t id;
+        if (!aoc_id(de->d_name, &id)) {
+            continue;
+        }
+        if (n >= O2N_IPC_AOC_MAX) {
+            O2N_ERR("aoc: more than %u DLC in %s; the others are left out", O2N_IPC_AOC_MAX, dir);
+            break;
+        }
+        ids[n++] = id;
+    }
+    if (d) {
+        closedir(d);
+    }
+    if (!n) {
+        return;
+    }
+    qsort(ids, n, sizeof(ids[0]), by_id);
+    uint64_t base = O2N_IPC_AOC_BASE(ids[0]);
+    const uint64_t own = (program_id & ~0x1FFFull) + 0x1000;
+    for (uint32_t i = 0; i < n; i++) {
+        if (O2N_IPC_AOC_BASE(ids[i]) == own) {
+            base = own;
+        }
+        /* FAT does not tell cases apart: one spelling opens either. */
+        snprintf(names[i], sizeof(names[i]), "%016lx", (unsigned long)ids[i]);
+    }
+    w->nhide = 0; /* romfs_hide names files of the game's own RomFS */
+    for (uint32_t i = 0; i < n; i++) {
+        char root[O2N_PATH_MAX];
+        if (O2N_IPC_AOC_BASE(ids[i]) != base) {
+            O2N_ERR("aoc: %s does not go with the DLC IDs %016lx...; left out", names[i],
+                    (unsigned long)base);
+            continue;
+        }
+        int k = snprintf(root, sizeof(root), "%s/%s/romfs", dir, names[i]);
+        if (k <= 0 || (size_t)k >= sizeof(root) || !aoc_add(w, root, &g_aoc_img[g_naoc])) {
+            continue;
+        }
+        g_aoc[g_naoc].id = ids[i];
+        g_aoc[g_naoc].storage.size = g_aoc_img[g_naoc].size;
+        g_aoc[g_naoc].storage.image = &g_aoc_img[g_naoc];
+        g_aoc[g_naoc].storage.read = o2n_romfs_io_read;
+        O2N_INFO("aoc: DLC %s (index %u): %u files, image 0x%lx bytes", names[i],
+                 O2N_IPC_AOC_INDEX(ids[i]), g_aoc_img[g_naoc].file_count,
+                 (unsigned long)g_aoc_img[g_naoc].size);
+        g_naoc++;
+    }
+}
+
 /* The raw read path against stdio, on the first file with enough bytes. */
 static bool self_check(const char *root, const Walk *w)
 {
@@ -193,7 +330,7 @@ static bool self_check(const char *root, const Walk *w)
         }
         uint8_t *raw = (uint8_t *)malloc(CHECK_BYTES), want[CHECK_BYTES];
         char full[O2N_PATH_MAX];
-        snprintf(full, sizeof(full), "%s/%s", root, w->e[i].path);
+        stdio_path(full, sizeof(full), root, w->e[i].path);
         FILE *f = fopen(full, "rb");
         bool have = f && fread(want, 1, CHECK_BYTES, f) == CHECK_BYTES;
         if (f) {
@@ -257,7 +394,7 @@ static bool lazy_check(const char *root, const Walk *w)
         }
         uint8_t *raw = (uint8_t *)malloc(2 * CHECK_BYTES), want[CHECK_BYTES];
         char full[O2N_PATH_MAX];
-        snprintf(full, sizeof(full), "%s/%s", root, w->e[i].path);
+        stdio_path(full, sizeof(full), root, w->e[i].path);
         FILE *f = fopen(full, "rb");
         bool have = f && fread(want, 1, CHECK_BYTES, f) == CHECK_BYTES;
         if (f) {
@@ -338,7 +475,8 @@ static bool open_parts(FsFileSystem *sd, const char *path, const Walk *w, uint32
     return true;
 }
 
-bool o2n_romfs_start(const char *dir, const char *const *hide, uint32_t nhide)
+bool o2n_romfs_start(const char *dir, const char *const *hide, uint32_t nhide, const char *aoc,
+                     uint64_t program_id)
 {
     if (!dir || !dir[0]) {
         O2N_INFO("romfs: the dump has no romfs folder; fsp-srv 200 goes to the service");
@@ -377,6 +515,7 @@ bool o2n_romfs_start(const char *dir, const char *const *hide, uint32_t nhide)
         free_walk(&w);
         return false;
     }
+    aoc_walk(&w, aoc, program_id);
     FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
     g_handles = (O2nRomfsHandle *)calloc(w.n ? w.n : 1, sizeof(O2nRomfsHandle));
     g_files = (FsFile *)calloc(w.n ? w.n : 1, sizeof(FsFile));
@@ -430,7 +569,11 @@ bool o2n_romfs_start(const char *dir, const char *const *hide, uint32_t nhide)
             continue;
         }
         char path[FS_MAX_PATH];
-        snprintf(path, sizeof(path), "%s/%s", dir + strlen(dev), w.e[i].path);
+        if (w.e[i].path[0] == '/') { /* a DLC's */
+            snprintf(path, sizeof(path), "%s", w.e[i].path);
+        } else {
+            snprintf(path, sizeof(path), "%s/%s", dir + strlen(dev), w.e[i].path);
+        }
         if (w.nparts[i]) {
             ok = open_parts(sd, path, &w, i, &parts_open);
             opened += ok ? w.nparts[i] : 0;
@@ -496,6 +639,9 @@ bool o2n_romfs_start(const char *dir, const char *const *hide, uint32_t nhide)
         g_part_handles = NULL;
         g_part_sizes = NULL;
         o2n_romfs_free(&g_img);
+        while (g_naoc) {
+            o2n_romfs_free(&g_aoc_img[--g_naoc]);
+        }
         free_walk(&w);
         return false;
     }
@@ -506,8 +652,10 @@ bool o2n_romfs_start(const char *dir, const char *const *hide, uint32_t nhide)
     free_walk(&w);
     o2n_romfs_io_set(&g_img, g_handles, g_names, g_fstat);
     g_storage.size = g_img.size;
+    g_storage.image = &g_img;
     g_storage.read = o2n_romfs_io_read;
     o2n_ipc_set_rom_storage(&g_storage);
+    o2n_ipc_set_aoc(g_aoc, g_naoc);
     char more[96] = "";
     if (later) {
         snprintf(more, sizeof(more), " (%u more opened at their first read, at most %u at once)",

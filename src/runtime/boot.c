@@ -2042,7 +2042,13 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
     for (uint32_t i = 0; i < gi->romfs_hide_count; i++) {
         hide[i] = gi->romfs_hide[i];
     }
-    if (o2n_romfs_start(g_b.dump.romfs, hide, gi->romfs_hide_count)) {
+    /* With its DLC, from the aoc folder next to base/ and updates/. */
+    char aoc[O2N_PATH_MAX];
+    if (snprintf(aoc, sizeof(aoc), "%s/%s", g_b.dump.dir, O2N_AOC_DIR) >= (int)sizeof(aoc)) {
+        aoc[0] = 0;
+    }
+    if (o2n_romfs_start(g_b.dump.romfs, hide, gi->romfs_hide_count, aoc,
+                        g_b.npdm.program_id)) {
         /* Ranges of RomFS files served from movies.pack (o2n/romfs.h). */
         char ovl[O2N_PATH_MAX];
         if (snprintf(ovl, sizeof(ovl), "%s/%s/%s", O2N_GAMES_DIR, game, O2N_ROVL_NAME) <

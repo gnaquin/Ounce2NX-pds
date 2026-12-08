@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "o2n/nvn_pack.h"
+#include "o2n/dump.h"
 #include "o2n/romfs.h"
 
 static const char *const TITLES[O2N_RM_PARTS + 1] = {
@@ -249,6 +250,7 @@ int o2n_remove_plan(const char *root, const char *folder, const char *title, uin
         for (int v = 0; v < nv; v++) {
             add(&b, O2N_RM_ROMFS, "%s/%s", versions[v], "romfs");
         }
+        add(&b, O2N_RM_ROMFS, "%s/%s", game, O2N_AOC_DIR);
     }
     if (parts & O2N_RM_BIT(O2N_RM_CODE)) {
         for (int v = 0; v < nv; v++) {

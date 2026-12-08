@@ -21,7 +21,7 @@
 #include "o2n/config.h"
 
 enum {
-    O2N_RM_ROMFS,    /* Game data: every version's romfs/, parked ones too */
+    O2N_RM_ROMFS,    /* Game data: every version's romfs/, parked ones too, and aoc/ (DLC) */
     O2N_RM_CODE,     /* Game code: every version's exefs/, modules/ */
     O2N_RM_PACK,     /* Shader pack: its parts, the fix pack, shaders.sbuf, the warm list */
     O2N_RM_FIX,      /* Shader fix pack: shaders.fix.pack only */

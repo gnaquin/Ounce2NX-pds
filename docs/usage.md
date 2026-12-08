@@ -50,6 +50,27 @@ one; `--title-id` picks another. zstd needs Python 3.14 or the
 `backports.zstd` package (the extractor's Python from `make shader-tools`
 has it).
 
+### DLC
+
+Put DLC in the dump folder's `aoc` folder, next to `base` and `updates`. Name
+each DLC's folder by its title ID (16 hex digits):
+
+```
+<dump>/base/            exefs  romfs
+<dump>/updates/<version>/  exefs  romfs
+<dump>/aoc/<title ID>/  romfs
+```
+
+`dlc` as the folder's name and `<title ID>/<number>/romfs` are read too, and a
+folder named by the DLC's index (`1`, `2`, ...) instead of its title ID.
+`extract` writes the DLC a NUP holds there.
+
+`push-romfs` copies it with the game's data. A title built before DLC support
+must be built and installed again, and the shader pack built again with
+`--aoc` (below). Movies in DLC are not re-encoded. DLC taken out of the dump
+stays on the card until the game data is removed there, or its folder is
+deleted from `/switch/ounce2nx/games/<folder>/aoc/`.
+
 ## Shader pack
 
 The Switch 1 GPU cannot run Switch 2 shaders, so each one is translated
@@ -71,6 +92,7 @@ this takes depend on the game. Keep the outputs outside the checkout.
 
    ```bash
    external/shader-venv/bin/python3 -I tools/shaders/o2n_shextract.py \
+       [--aoc <dump>/aoc/<title ID>/romfs]... \
        <dump>/updates/<version>/exefs <dump>/updates/<version>/romfs <extract dir>
    ```
 
@@ -136,7 +158,7 @@ the console's USB file transfer app (needs `gio` and gvfs-mtp), or
 | Command | What it does |
 |---|---|
 | `push-game <profile>` | the game's code, settings file, shader pack, movie pack and title |
-| `push-romfs <profile>` | the game's data (only what differs) |
+| `push-romfs <profile>` | the game's data and its DLC (only what differs) |
 | `push-nsp <profile>` | the title only |
 | `push-pack <profile>` | the shader pack only (with its fix pack; unchanged files are skipped) |
 | `push-movies <profile>` | the movie pack only |
@@ -176,6 +198,7 @@ game's `profile.ini`; `<version>` is the dump's update number, such as
 | `build/game.ini` (written above) | `/switch/ounce2nx/games/<folder>/game.ini` |
 | from `<dump>/updates/<version>/exefs/`: `main`, `main.npdm`, `rtld`, `sdk` and `subsdk0` to `subsdk9` (those there) | `/switch/ounce2nx/games/<folder>/updates/<version>/exefs/` |
 | everything in `<dump>/updates/<version>/romfs/` | `/switch/ounce2nx/games/<folder>/updates/<version>/romfs/` |
+| everything in `<dump>/aoc/<title ID>/romfs/` (DLC) | `/switch/ounce2nx/games/<folder>/aoc/<title ID>/romfs/` |
 | `shaders.pack` and its parts `shaders.1.pack`, `shaders.2.pack`, ... | `/switch/ounce2nx/games/<folder>/` |
 | `movies.pack` (if you made one) | `/switch/ounce2nx/games/<folder>/movies.pack` |
 

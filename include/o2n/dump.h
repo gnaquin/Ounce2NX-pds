@@ -16,6 +16,9 @@
 
 #include "o2n/config.h"
 
+/* The game folder's DLC: aoc/<16 hex digits: its title ID>/romfs. */
+#define O2N_AOC_DIR "aoc"
+
 #define O2N_MAX_MODULES 13 /* rtld, main, subsdk0..9, sdk */
 
 typedef struct {

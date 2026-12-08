@@ -32,7 +32,8 @@ To run a build from source instead: `make gui`, then
   1. **Game dump**: your dump folder, holding `base/` and/or
      `updates/<version>/`, each with `exefs` and `romfs`. A dump of another
      update than the profile's is refused. **Extract a NUP…** writes a dump
-     folder out of a `.nup` file.
+     folder out of a `.nup` file. DLC goes into the dump folder's `aoc/`
+     ([usage.md](usage.md#dlc)).
   2. **Title (NSP)**: builds the title with the runtime. It needs building
      again only when the runtime's code changed. **Choose an icon…** takes
      any picture and converts it.

@@ -99,6 +99,8 @@ Commands:
   push-romfs <profile> [--full]     copy the dump's RomFS (the romfs folder next
                                     to the profile's exefs) to
                                     games/<folder>/<base|updates/<ver>>/romfs,
+                                    and its DLC's (the dump's aoc folder) to
+                                    games/<folder>/aoc/<title ID>/romfs,
                                     only what differs (--full: compare whole
                                     files). A file of 4 GiB or more (FAT32
                                     cannot store it) goes as
@@ -184,13 +186,27 @@ PART_MAX = 64
 
 
 def romfs_units(prof):
-    """The dump's RomFS folder, its folder on the card (under ROOT) and what
-    goes there: (local file, card path relative to the RomFS folder, offset,
-    size), a big file as its parts; smallest first."""
+    """The game's folder on the card and what goes there of its data, the
+    dump's RomFS and its DLC's (o2n_profile.aoc_list): (local file, card path
+    relative to that folder, offset, size), a big file as its parts; smallest
+    first."""
     src = os.path.join(os.path.dirname(os.path.normpath(local_path(prof, "exefs"))), "romfs")
     if not os.path.isdir(src):
         die("no romfs folder next to the profile's exefs (%s)" % src)
     sub = "updates/%d/romfs" % prof["version"] if prof["version"] else "base/romfs"
+    units = tree_units(src, sub)
+    aoc, notes = o2n_profile.aoc_list(local_path(prof, "exefs"))
+    for n in notes:
+        print("DLC left out: " + n, flush=True)
+    for tid, romfs in aoc:
+        print("DLC %016x: %s" % (tid, romfs), flush=True)
+        units += tree_units(romfs, "aoc/%016x/romfs" % tid)
+    units.sort(key=lambda u: u[3])
+    return "%s/games/%s" % (ROOT, prof["folder"]), units
+
+
+def tree_units(src, sub):
+    """romfs_units' list of one RomFS folder that goes to sub."""
     units = []
     for dirpath, dirs, names in os.walk(src):
         dirs.sort()
@@ -200,7 +216,7 @@ def romfs_units(prof):
                     (os.path.join(dirpath, n), PARTS_SUFFIX))
         for n in sorted(names):
             path = os.path.join(dirpath, n)
-            rel = os.path.relpath(path, src).replace(os.sep, "/")
+            rel = sub + "/" + os.path.relpath(path, src).replace(os.sep, "/")
             size = os.path.getsize(path)
             if size < ROMFS_SPLIT:
                 units.append((path, rel, 0, size))
@@ -211,12 +227,11 @@ def romfs_units(prof):
             for k, off in enumerate(offs):
                 units.append((path, "%s%s/%d" % (rel, PARTS_SUFFIX, k), off,
                               min(ROMFS_PART, size - off)))
-    units.sort(key=lambda u: u[3])
-    return src, "%s/games/%s/%s" % (ROOT, prof["folder"], sub), units
+    return units
 
 
 def push_romfs(card, prof, full):
-    _src, dest, units = romfs_units(prof)
+    dest, units = romfs_units(prof)
     total = sum(u[3] for u in units)
     parts = sum(1 for u in units if PARTS_SUFFIX + "/" in u[1])
     print("RomFS -> %s on %s (%d files%s, %.2f GiB)" %
@@ -1579,6 +1594,8 @@ def rm_targets(card, folder, title, parts):
         if part in ("romfs", "code"):
             for v in versions:
                 add(part, v, ["romfs" if part == "romfs" else "exefs"], card.list(v))
+            if part == "romfs":
+                add(part, game, ["aoc"], top)  # its DLC
             if part == "code":
                 add(part, game, ["modules"], top)
         elif part == "pack":

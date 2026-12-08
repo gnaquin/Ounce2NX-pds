@@ -2136,7 +2136,14 @@ def code_stamp(exefs, mdir):
 
 def dump_stamp(info):
     exefs, _, mdir = dump_paths(info)
-    return code_stamp(exefs, mdir)
+    stamp = code_stamp(exefs, mdir)
+    # Its DLC's shaders are in the pack too: other DLC, another pack. (No
+    # entry without DLC, so packs recorded before stay.) By size, not by
+    # date: a moved dump is the same.
+    aoc = [a[:3] for a in profile_mod().aoc_stamp(exefs)]
+    if aoc:
+        stamp["aoc"] = aoc
+    return stamp
 
 
 def place_stamp(info):
@@ -2158,7 +2165,8 @@ def same_dump(stamp, info):
     """Whether something recorded with `stamp` was made from this dump and
     these modules (a record of either kind)."""
     if old_stamp(stamp):
-        return stamp == place_stamp(info)
+        # Made before DLC was read: not from a dump with DLC.
+        return stamp == place_stamp(info) and "aoc" not in dump_stamp(info)
     return stamp == dump_stamp(info)
 
 
@@ -2458,6 +2466,9 @@ def copy_now(info, folder):
         "romfs": romfs if have_dump and os.path.isdir(romfs) else None,
         "pack": None, "movies": None,
     }
+    aoc = profile_mod().aoc_stamp(exefs) if now["romfs"] else []
+    if aoc:
+        now["romfs"] = [romfs, aoc]  # its DLC goes with it
     pack = os.path.expanduser(info["local"].get("shader_pack") or "")
     if pack and os.path.isfile(pack):
         pdir = os.path.dirname(os.path.abspath(pack))
@@ -2744,7 +2755,13 @@ def cmd_job_run(args):
         else:
             if os.path.isfile(stamp_file):
                 os.unlink(stamp_file)
-            run_tool(folder, "extract", [vpy, "-I", extract, exefs, romfs, extract_dir])
+            aoc, left_out = profile_mod().aoc_list(exefs)
+            for why in left_out:
+                emit("log", level="warn", text="DLC left out: " + why)
+            for tid, d in aoc:
+                emit("log", level="info", text="DLC %016x: %s" % (tid, d))
+            run_tool(folder, "extract", [vpy, "-I", extract] +
+                     [x for _, d in aoc for x in ("--aoc", d)] + [exefs, romfs, extract_dir])
             with open(stamp_file + ".tmp", "w") as f:
                 json.dump(want, f)
             os.replace(stamp_file + ".tmp", stamp_file)
